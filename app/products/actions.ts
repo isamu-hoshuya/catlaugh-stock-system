@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIsoDateInTokyo } from "@/lib/datetime";
 import type { ProductScope, StockMovementRow } from "@/lib/products/types";
+import { isValidUnitPrice } from "@/lib/products/unit-price";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type StockMovementResult = { ok: true } | { error: string };
@@ -18,7 +19,7 @@ export async function listStockMovementsForProduct(
     const supabase = createSupabaseServerClient();
     const { data, error } = await supabase
       .from("stock_movements")
-      .select("id, product_id, movement_date, quantity_in, quantity_out, note, created_at")
+      .select("id, product_id, movement_date, quantity_in, quantity_out, note, unit_price, created_at")
       .eq("product_id", productId)
       .order("movement_date", { ascending: false })
       .order("created_at", { ascending: false });
@@ -97,6 +98,61 @@ export async function deleteProduct(
     return {
       error: e instanceof Error ? e.message : String(e),
     };
+  }
+}
+
+/**
+ * 評価単価（税抜・円）を更新する。products.unit_price と inventory_unit_price を同じ値で保存。
+ * RPC set_product_unit_price を優先し、未適用などで失敗した場合は直接 UPDATE を試す。
+ */
+export async function updateProductUnitPrice(
+  productId: string,
+  unitPrice: number,
+): Promise<{ ok: true } | { error: string }> {
+  try {
+    if (!productId) {
+      return { error: "商品が指定されていません。" };
+    }
+    if (!isValidUnitPrice(unitPrice)) {
+      return { error: "単価は 0 以上の数値で入力してください。" };
+    }
+
+    const supabase = createSupabaseServerClient();
+    const rpcResult = await supabase.rpc("set_product_unit_price", {
+      p_product_id: productId,
+      p_unit_price: unitPrice,
+    });
+
+    if (rpcResult.error) {
+      const rpcMsg = formatSupabaseError(rpcResult.error);
+      console.warn("[updateProductUnitPrice] rpc failed, trying direct path:", rpcMsg);
+
+      const { data, error } = await supabase
+        .from("products")
+        .update({
+          unit_price: unitPrice,
+          inventory_unit_price: unitPrice,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", productId)
+        .select("id");
+
+      if (error) {
+        return {
+          error: `${formatSupabaseError(error)}（RPC 失敗後の直接更新も失敗しました。RPC: ${rpcMsg}）`,
+        };
+      }
+      if (!data || data.length === 0) {
+        return {
+          error: `単価を更新できませんでした（権限により 0 件更新）。RPC: ${rpcMsg}`,
+        };
+      }
+    }
+
+    revalidatePath("/products");
+    return { ok: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -200,6 +256,7 @@ async function applyStockMovementDirect(
   direction: "in" | "out",
   quantity: number,
   noteLine: string,
+  unitPrice: number | null,
 ): Promise<StockMovementResult> {
   const { data: row, error: fetchErr } = await supabase
     .from("products")
@@ -241,6 +298,7 @@ async function applyStockMovementDirect(
     quantity_in: quantityIn,
     quantity_out: quantityOut,
     note: noteLine,
+    unit_price: unitPrice,
   };
 
   const { error: insErr } = await supabase.from("stock_movements").insert(insertPayload);
@@ -254,13 +312,17 @@ async function applyStockMovementDirect(
     return { error: formatSupabaseError(insErr) };
   }
 
-  const { error: updErr } = await supabase
+  const { data: updRows, error: updErr } = await supabase
     .from("products")
     .update({
       current_stock: newStock,
+      ...(unitPrice !== null
+        ? { unit_price: unitPrice, inventory_unit_price: unitPrice }
+        : {}),
       updated_at: new Date().toISOString(),
     })
-    .eq("id", productId);
+    .eq("id", productId)
+    .select("id");
 
   console.log("[applyStockMovementDirect] update products", {
     newStock,
@@ -269,6 +331,9 @@ async function applyStockMovementDirect(
 
   if (updErr) {
     return { error: formatSupabaseError(updErr) };
+  }
+  if (!updRows || updRows.length === 0) {
+    return { error: "商品の更新が 0 件でした（権限を確認してください）。" };
   }
 
   return { ok: true };
@@ -279,6 +344,8 @@ export async function applyStockMovement(
   direction: "in" | "out",
   quantity: number,
   note?: string | null,
+  /** 仕入単価（税抜・円）。入庫時のみ有効。null/未指定なら単価は変更しない */
+  unitPrice?: number | null,
 ): Promise<StockMovementResult> {
   try {
     if (!productId) {
@@ -290,6 +357,13 @@ export async function applyStockMovement(
     if (!Number.isFinite(quantity) || quantity <= 0) {
       return { error: "数量は正の数で入力してください。" };
     }
+    const price =
+      direction === "in" && unitPrice !== null && unitPrice !== undefined
+        ? unitPrice
+        : null;
+    if (price !== null && !isValidUnitPrice(price)) {
+      return { error: "単価は 0 以上の数値で入力してください。" };
+    }
 
     const supabase = createSupabaseServerClient();
     const noteLine = buildStockMovementNote(direction, note);
@@ -298,6 +372,7 @@ export async function applyStockMovement(
       productId,
       direction,
       quantity,
+      unitPrice: price,
     });
 
     const rpcResult = await supabase.rpc("apply_stock_movement", {
@@ -305,6 +380,7 @@ export async function applyStockMovement(
       p_direction: direction,
       p_quantity: quantity,
       p_note: noteLine,
+      p_unit_price: price,
     });
 
     console.log("[applyStockMovement] rpc response", {
@@ -335,6 +411,7 @@ export async function applyStockMovement(
         direction,
         quantity,
         noteLine,
+        price,
       );
       console.log("[applyStockMovement] direct path result", direct);
 

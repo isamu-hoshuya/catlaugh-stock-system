@@ -100,6 +100,7 @@ export function ProductHistoryModal({ productId, skuCode, productName }: Props) 
                       <th className="py-2 pr-3">計上日</th>
                       <th className="py-2 pr-3 text-right">入庫</th>
                       <th className="py-2 pr-3 text-right">出庫</th>
+                      <th className="py-2 pr-3 text-right">仕入単価</th>
                       <th className="py-2 pr-3">備考</th>
                       <th className="py-2 text-right">記録日時</th>
                     </tr>
@@ -115,6 +116,11 @@ export function ProductHistoryModal({ productId, skuCode, productName }: Props) 
                         </td>
                         <td className="py-2 pr-3 text-right tabular-nums text-amber-800">
                           {Number(m.quantity_out) > 0 ? formatQty(Number(m.quantity_out)) : "—"}
+                        </td>
+                        <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
+                          {m.unit_price === null || m.unit_price === undefined
+                            ? "—"
+                            : `¥${formatQty(Number(m.unit_price))}`}
                         </td>
                         <td className="max-w-[min(20rem,40vw)] break-words py-2 pr-3 text-slate-600">
                           {m.note ?? "—"}

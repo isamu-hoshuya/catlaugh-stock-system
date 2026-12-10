@@ -2,21 +2,34 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState, useTransition } from "react";
+import { formatMoney } from "@/lib/products/display";
+import { parseUnitPriceInput } from "@/lib/products/unit-price";
 import { applyStockMovement } from "./actions";
 
 type Props = {
   productId: string;
   skuCode: string;
   productName: string;
+  /** 現在の評価単価（入庫ダイアログで参考表示） */
+  unitPrice?: number | null;
+  /** 入庫ダイアログに仕入単価欄を出すか（仕入在庫のみ） */
+  allowUnitPrice?: boolean;
 };
 
-export function ProductStockRowActions({ productId, skuCode, productName }: Props) {
+export function ProductStockRowActions({
+  productId,
+  skuCode,
+  productName,
+  unitPrice = null,
+  allowUnitPrice = false,
+}: Props) {
   const router = useRouter();
   const dialogTitleId = useId();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"in" | "out">("in");
   const [qty, setQty] = useState("");
   const [memo, setMemo] = useState("");
+  const [price, setPrice] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -33,6 +46,7 @@ export function ProductStockRowActions({ productId, skuCode, productName }: Prop
     setKind(k);
     setQty("");
     setMemo("");
+    setPrice("");
     setMsg(null);
     setOpen(true);
   }
@@ -44,10 +58,19 @@ export function ProductStockRowActions({ productId, skuCode, productName }: Prop
       setMsg("正の数を入力してください。");
       return;
     }
+    let unit: number | null = null;
+    if (kind === "in" && allowUnitPrice) {
+      const parsed = parseUnitPriceInput(price);
+      if ("error" in parsed) {
+        setMsg(parsed.error);
+        return;
+      }
+      unit = parsed.value;
+    }
     setMsg(null);
     startTransition(async () => {
       try {
-        const r = await applyStockMovement(productId, kind, n, memo);
+        const r = await applyStockMovement(productId, kind, n, memo, unit);
         if ("error" in r) {
           const text = r.error?.trim?.() ? r.error : "エラー内容が取得できませんでした（サーバーログを確認してください）。";
           console.error("[ProductStockRowActions] applyStockMovement error branch", r);
@@ -120,6 +143,27 @@ export function ProductStockRowActions({ productId, skuCode, productName }: Prop
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 shadow-sm focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               />
             </label>
+            {kind === "in" && allowUnitPrice ? (
+              <label className="mt-3 block text-sm font-medium text-slate-700">
+                仕入単価（税抜・任意）
+                <div className="mt-1 flex items-center gap-2">
+                  <span className="text-sm text-slate-500">¥</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    placeholder="例: 24.3"
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 shadow-sm focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  />
+                </div>
+                <span className="mt-1 block text-xs font-normal text-slate-500">
+                  入力するとこの単価で評価単価を更新します。空欄なら変更しません
+                  {unitPrice !== null ? `（現在 ¥${formatMoney(unitPrice)}）` : ""}。
+                </span>
+              </label>
+            ) : null}
             <label className="mt-3 block text-sm font-medium text-slate-700">
               備考（メモ）
               <textarea

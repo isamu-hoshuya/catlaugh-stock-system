@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatQuantity } from "@/lib/products/display";
+import { formatMoney, formatQuantity } from "@/lib/products/display";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ProductRow, ProductScope, StockMovementWithProduct } from "@/lib/products/types";
 import { NewProductModal } from "./new-product-modal";
@@ -47,7 +47,7 @@ export default async function ProductsPage({ searchParams }: Props) {
     const ids = rows.map((r) => r.id);
     const { data: mv } = await supabase
       .from("stock_movements")
-      .select("id, product_id, movement_date, quantity_in, quantity_out, note, created_at")
+      .select("id, product_id, movement_date, quantity_in, quantity_out, note, unit_price, created_at")
       .in("product_id", ids)
       .order("created_at", { ascending: false })
       .limit(100);
@@ -159,6 +159,7 @@ export default async function ProductsPage({ searchParams }: Props) {
                     <th className="px-4 py-3">商品名</th>
                     <th className="px-4 py-3 text-right">入庫</th>
                     <th className="px-4 py-3 text-right">出庫</th>
+                    <th className="px-4 py-3 text-right">仕入単価</th>
                     <th className="px-4 py-3">備考</th>
                     <th className="px-4 py-3 text-right">記録日時</th>
                   </tr>
@@ -184,6 +185,11 @@ export default async function ProductsPage({ searchParams }: Props) {
                         {Number(m.quantity_out) > 0
                           ? formatQuantity(Number(m.quantity_out))
                           : "—"}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                        {m.unit_price === null || m.unit_price === undefined
+                          ? "—"
+                          : `¥${formatMoney(Number(m.unit_price))}`}
                       </td>
                       <td className="max-w-xs break-words px-4 py-3 text-slate-600">
                         {m.note ?? "—"}
