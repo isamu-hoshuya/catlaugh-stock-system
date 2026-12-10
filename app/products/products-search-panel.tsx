@@ -17,6 +17,7 @@ import { DeleteProductButton } from "./delete-product-button";
 import { NewProductModal } from "./new-product-modal";
 import { ProductHistoryModal } from "./product-history-modal";
 import { ProductStockRowActions } from "./product-stock-row-actions";
+import { UnitPriceCell } from "./unit-price-cell";
 
 type Props = {
   rows: ProductRow[];
@@ -199,7 +200,14 @@ export function ProductsSearchPanel({ rows, scope, scopeLabel }: Props) {
                     </span>
                   </th>
                   <th className="px-4 py-3 text-right">発注点</th>
-                  <th className="px-4 py-3 text-right">評価単価</th>
+                  <th className="px-4 py-3 text-right">
+                    <span className="block">評価単価</span>
+                    {scope === "purchase" ? (
+                      <span className="mt-0.5 block text-[10px] font-normal normal-case text-slate-500 print:hidden">
+                        税抜・クリックで編集
+                      </span>
+                    ) : null}
+                  </th>
                   <th className="px-4 py-3 text-right">在庫金額</th>
                   <th className="px-4 py-3 text-right print:hidden">操作</th>
                 </tr>
@@ -274,7 +282,12 @@ export function ProductsSearchPanel({ rows, scope, scopeLabel }: Props) {
                         {p.reorder_point === null ? "—" : formatQuantity(p.reorder_point)}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
-                        {unit === null ? "—" : `¥${formatMoney(unit)}`}
+                        <UnitPriceCell
+                          productId={p.id}
+                          productName={p.name}
+                          unitPrice={unit}
+                          editable={scope === "purchase"}
+                        />
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums font-medium text-slate-800">
                         {snapshotStocks === null && snapshotLoading
@@ -289,6 +302,8 @@ export function ProductsSearchPanel({ rows, scope, scopeLabel }: Props) {
                             productId={p.id}
                             skuCode={p.sku_code}
                             productName={p.name}
+                            unitPrice={unit}
+                            allowUnitPrice={scope === "purchase"}
                           />
                           <ProductHistoryModal
                             productId={p.id}

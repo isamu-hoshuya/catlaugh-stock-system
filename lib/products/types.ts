@@ -25,6 +25,8 @@ export type StockMovementRow = {
   quantity_in: number;
   quantity_out: number;
   note: string | null;
+  /** 仕入単価（税抜・円）。入庫時の任意入力 */
+  unit_price?: number | null;
   created_at: string;
 };
 
