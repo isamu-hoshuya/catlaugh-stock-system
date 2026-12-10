@@ -2,11 +2,53 @@
 --
 -- 1. stock_movements.unit_price（仕入単価・税抜・円、任意）を追加
 -- 2. set_product_unit_price: products.unit_price と inventory_unit_price を同じ値で更新
--- 3. apply_stock_movement に p_unit_price を追加（入庫で指定時のみ、記録＋商品単価を更新）
+-- 3. apply_stock_movement を作り直し（本番の実態に合わせた修正版）
+--    - 既存の apply_stock_movement は引数の型・名前に関係なく全オーバーロードを DROP
+--      （本番には (uuid, text, integer, text) 版＝p_movement_type / movement_type / quantity 列を
+--        参照する壊れた関数がある。repo には (uuid, text, numeric, text) 版がある）
+--    - アプリが呼ぶ引数名 p_direction に合わせる
+--    - quantity_in / quantity_out に書く、数量は numeric（0.7袋などの小数可）
+--    - movement_date は Asia/Tokyo の日付
+--    - p_unit_price（任意）: 入庫で指定時のみ stock_movements.unit_price に記録し、評価単価を更新
 --
 -- 評価方法は最終仕入原価法（決算日以前の直近の仕入単価・税抜）。
 -- 一覧の「評価単価」は products.unit_price、期末ビューは products.inventory_unit_price を
 -- 参照するため、両列を常に同じ値に保つ。
+--
+-- 全体を1トランザクションで実行（途中で失敗したら何も変更されない）。
+
+BEGIN;
+
+-- ---------------------------------------------------------------------------
+-- 0. 前提チェック：数量・単価の列が numeric でなければ中止
+--    （integer だと 0.7 や 24.3 が黙って丸められるため）
+-- ---------------------------------------------------------------------------
+
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT t.table_name, t.column_name, c.data_type
+    FROM (VALUES
+      ('products', 'current_stock'),
+      ('products', 'unit_price'),
+      ('products', 'inventory_unit_price'),
+      ('stock_movements', 'quantity_in'),
+      ('stock_movements', 'quantity_out')
+    ) AS t(table_name, column_name)
+    LEFT JOIN information_schema.columns c
+      ON c.table_schema = 'public'
+     AND c.table_name = t.table_name
+     AND c.column_name = t.column_name
+  LOOP
+    IF r.data_type IS DISTINCT FROM 'numeric' THEN
+      RAISE EXCEPTION '前提チェック失敗: public.%.% の型が % です（numeric を想定）。適用を中止しました。',
+        r.table_name, r.column_name, COALESCE(r.data_type, '列なし');
+    END IF;
+  END LOOP;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 1. stock_movements.unit_price
@@ -24,10 +66,6 @@ ALTER TABLE public.stock_movements
 
 COMMENT ON COLUMN public.stock_movements.unit_price IS
   '仕入単価（税抜・円）。入庫時に任意入力。NULL = 未入力';
-
--- products.unit_price は本番 DB に既に存在する前提（念のため IF NOT EXISTS）
-ALTER TABLE public.products
-  ADD COLUMN IF NOT EXISTS unit_price numeric;
 
 -- ---------------------------------------------------------------------------
 -- 2. set_product_unit_price
@@ -70,10 +108,29 @@ GRANT EXECUTE ON FUNCTION public.set_product_unit_price(uuid, numeric) TO authen
 GRANT EXECUTE ON FUNCTION public.set_product_unit_price(uuid, numeric) TO service_role;
 
 -- ---------------------------------------------------------------------------
--- 3. apply_stock_movement（p_unit_price 追加版。4引数版を置き換え）
+-- 3. apply_stock_movement（作り直し）
 -- ---------------------------------------------------------------------------
 
+-- 本番の (uuid, text, integer, text) 版を明示的に削除
+DROP FUNCTION IF EXISTS public.apply_stock_movement(uuid, text, integer, text);
+-- repo の (uuid, text, numeric, text) 版
 DROP FUNCTION IF EXISTS public.apply_stock_movement(uuid, text, numeric, text);
+-- 上記以外のシグネチャが残っていても確実に消す（名前で全オーバーロードを DROP）
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname = 'apply_stock_movement'
+  LOOP
+    EXECUTE format('DROP FUNCTION %s', r.sig);
+  END LOOP;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.apply_stock_movement(
   p_product_id uuid,
@@ -184,6 +241,8 @@ COMMENT ON FUNCTION public.apply_stock_movement(uuid, text, numeric, text, numer
 GRANT EXECUTE ON FUNCTION public.apply_stock_movement(uuid, text, numeric, text, numeric) TO anon;
 GRANT EXECUTE ON FUNCTION public.apply_stock_movement(uuid, text, numeric, text, numeric) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.apply_stock_movement(uuid, text, numeric, text, numeric) TO service_role;
+
+COMMIT;
 
 -- PostgREST のスキーマキャッシュを再読み込み（新しい関数シグネチャを即時反映）
 NOTIFY pgrst, 'reload schema';
