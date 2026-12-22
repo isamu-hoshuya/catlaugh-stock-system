@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIsoDateInTokyo } from "@/lib/datetime";
+import { buildStockMovementNote } from "@/lib/products/movement-note";
 import type { ProductScope, StockMovementRow } from "@/lib/products/types";
 import { isValidUnitPrice } from "@/lib/products/unit-price";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -235,17 +236,6 @@ function formatSupabaseError(e: {
   return parts.length > 0 ? parts.join(" | ") : "保存に失敗しました（詳細なし）。";
 }
 
-/** stock_movements.note に保存する1行（サーバー・RPC で共通） */
-function buildStockMovementNote(
-  direction: "in" | "out",
-  userMemo: string | null | undefined,
-): string {
-  const label = direction === "in" ? "入庫" : "出庫";
-  const m = userMemo?.trim();
-  if (!m) return label;
-  return `${label} — ${m}`;
-}
-
 /**
  * RLS で UPDATE / INSERT が許可されている場合の直接処理。
  * current_stock は数値として読み取り、入庫は加算・出庫は減算（マイナス在庫可）。
@@ -444,5 +434,87 @@ export async function applyStockMovement(
     return {
       error: msg && msg !== "null" ? msg : "予期しないエラーが発生しました。",
     };
+  }
+}
+
+/** 履歴の修正・削除 RPC のエラーを画面向けの文言にする */
+function formatMovementRpcError(e: Parameters<typeof formatSupabaseError>[0]): string {
+  if (e.code === "PGRST202") {
+    return "修正・削除用のデータベース設定（SQL）がまだ適用されていません。";
+  }
+  // P0001 = 関数内の RAISE EXCEPTION（日本語の文言をそのまま出す）
+  if (e.code === "P0001" && e.message) return e.message;
+  return formatSupabaseError(e);
+}
+
+/**
+ * 入出庫履歴を1件修正し、差分だけ現在庫を補正する。
+ * 履歴と在庫がずれないよう、1トランザクションの RPC のみで行う（直接更新はしない）。
+ */
+export async function updateStockMovement(input: {
+  movementId: string;
+  direction: "in" | "out";
+  quantity: number;
+  movementDate: string;
+  memo: string;
+  unitPrice: number | null;
+}): Promise<StockMovementResult> {
+  try {
+    if (!input.movementId) {
+      return { error: "履歴が指定されていません。" };
+    }
+    if (input.direction !== "in" && input.direction !== "out") {
+      return { error: "種別が不正です。" };
+    }
+    if (!Number.isFinite(input.quantity) || input.quantity <= 0) {
+      return { error: "数量は正の数で入力してください。" };
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.movementDate)) {
+      return { error: "計上日を入力してください。" };
+    }
+    if (input.movementDate > todayIsoDateInTokyo()) {
+      return { error: "計上日は今日以前の日付にしてください。" };
+    }
+    const price = input.direction === "in" ? input.unitPrice : null;
+    if (price !== null && !isValidUnitPrice(price)) {
+      return { error: "単価は 0 以上の数値で入力してください。" };
+    }
+
+    const supabase = createSupabaseServerClient();
+    const { error } = await supabase.rpc("update_stock_movement", {
+      p_movement_id: input.movementId,
+      p_direction: input.direction,
+      p_quantity: input.quantity,
+      p_movement_date: input.movementDate,
+      p_note: buildStockMovementNote(input.direction, input.memo),
+      p_unit_price: price,
+    });
+    if (error) {
+      return { error: formatMovementRpcError(error) };
+    }
+    revalidatePath("/products");
+    return { ok: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 入出庫履歴を1件削除し、その分の現在庫を戻す（1トランザクションの RPC） */
+export async function deleteStockMovement(movementId: string): Promise<StockMovementResult> {
+  try {
+    if (!movementId) {
+      return { error: "履歴が指定されていません。" };
+    }
+    const supabase = createSupabaseServerClient();
+    const { error } = await supabase.rpc("delete_stock_movement", {
+      p_movement_id: movementId,
+    });
+    if (error) {
+      return { error: formatMovementRpcError(error) };
+    }
+    revalidatePath("/products");
+    return { ok: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
   }
 }
