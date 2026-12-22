@@ -7,3 +7,10 @@ export function todayIsoDateInTokyo(): string {
     day: "2-digit",
   }).format(new Date());
 }
+
+/** 直近に終わった決算日（10月末決算）を YYYY-MM-DD */
+export function lastFiscalYearEnd(todayIso: string = todayIsoDateInTokyo()): string {
+  const year = Number(todayIso.slice(0, 4));
+  const thisYearEnd = `${year}-10-31`;
+  return todayIso > thisYearEnd ? thisYearEnd : `${year - 1}-10-31`;
+}
