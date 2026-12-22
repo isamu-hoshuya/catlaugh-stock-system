@@ -2,6 +2,7 @@ import Link from "next/link";
 import { formatMoney, formatQuantity } from "@/lib/products/display";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ProductRow, ProductScope, StockMovementWithProduct } from "@/lib/products/types";
+import { MovementRowActions } from "./movement-row-actions";
 import { NewProductModal } from "./new-product-modal";
 import { ProductsSearchPanel } from "./products-search-panel";
 
@@ -151,7 +152,7 @@ export default async function ProductsPage({ searchParams }: Props) {
             </p>
           ) : (
             <div className="mt-4 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-sm">
-              <table className="w-full min-w-[880px] text-left text-sm">
+              <table className="w-full min-w-[1000px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs font-medium uppercase text-slate-600">
                   <tr>
                     <th className="px-4 py-3">計上日</th>
@@ -162,6 +163,7 @@ export default async function ProductsPage({ searchParams }: Props) {
                     <th className="px-4 py-3 text-right">仕入単価</th>
                     <th className="px-4 py-3">備考</th>
                     <th className="px-4 py-3 text-right">記録日時</th>
+                    <th className="px-4 py-3 text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
@@ -196,6 +198,9 @@ export default async function ProductsPage({ searchParams }: Props) {
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-xs text-slate-500">
                         {new Date(m.created_at).toLocaleString("ja-JP")}
+                      </td>
+                      <td className="px-4 py-3">
+                        <MovementRowActions movement={m} allowUnitPrice={scope === "purchase"} />
                       </td>
                     </tr>
                   ))}
